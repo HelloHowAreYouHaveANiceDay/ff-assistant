@@ -24,7 +24,7 @@
  * a caller cannot forget to log if there is no path that reaches the answer without logging.
  */
 import { openDb, logAction } from "../db/db.js";
-import { finishedTeams } from "./weekState.js";
+import { finishedTeams, loadWeekState } from "./weekState.js";
 import { stalenessCaveat } from "../data/feeds.js";
 import { resolveLeagueContext } from "../data/leagueContext.js";
 import { loadSimContext, type SimContext } from "../draft/simContext.js";
@@ -345,6 +345,20 @@ function dispatch(verb: CopilotVerb, ctx: SimContext, a: CopilotArgs, dbPath?: s
       return C.seasonOdds(ctx, { ...base, trials: a.trials ?? 2000 });
     case "lineup_recommend": {
       const wk = a.week ?? S.currentWeek(dbPath, new Date(), leagueId).week;
+      // THE LOCKS ARE THE ASKED WEEK'S, NOT THE CONTEXT'S (2026-11-30). `ctx.week` is the context's
+      // own week (the next unsettled one), and its kickoff locks were applied to whatever week was
+      // asked. Asking for week 13 while week 12 was still open locked EVERY week-12 team, so a man on
+      // bye or OUT in week 13 sat "locked" in his starter slot and the availability guard threw.
+      // Re-read the kickoff state for `wk`; availability is kept from the context so `--status`
+      // overrides survive.
+      if (wk !== ctx.week.week) {
+        const db = openDb(dbPath);
+        try {
+          const lg = resolveLeagueContext(db, leagueId).leagueId;
+          const ws = loadWeekState(db, { season: ctx.season, week: wk, leagueId: lg });
+          ctx = { ...ctx, week: { ...ws, availability: ctx.week.availability } };
+        } finally { db.close(); }
+      }
       const objective = a.objective ?? "expected";
       // The weekly projector, routed through `WEEKLY_SERVE` per position. `null` when there is no
       // artifact or no feature row for this week; `lineupRecommend` then falls back to the season
